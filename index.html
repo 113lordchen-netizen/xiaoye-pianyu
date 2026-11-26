@@ -5134,5 +5134,109 @@ loadExternalDataPack(DATA_ENDPOINTS);
   }
 })();
 </script>
+<!-- __XIAOYE_HUD__ -->
+<script>
+/* ===== 屏上调试条（?debug=1 才显示，构建时追加）===== */
+(function () {
+  var qs = location.search || '', hs = location.hash || '';
+  if (!/[?&]debug=(1|true|yes)/i.test(qs) && hs.indexOf('debug') < 0) return;
+
+  var logs = [];
+  var stats = { audio: 0, audioCached: 0, audioMs: 0, data: 0, dataMs: 0, err: 0 };
+  var origFetch = window.fetch;
+
+  function push(kind, msg) {
+    logs.push('[' + kind + '] ' + String(msg).slice(0, 160));
+    if (logs.length > 6) logs.shift();
+  }
+
+  ['info', 'warn', 'error'].forEach(function (k) {
+    var orig = console[k];
+    console[k] = function () {
+      try { push(k, Array.prototype.join.call(arguments, ' ')); } catch (e) {}
+      return orig.apply(console, arguments);
+    };
+  });
+
+  window.addEventListener('error', function (e) {
+    stats.err++;
+    push('ERR', (e.message || 'script error') + ' @' + (e.filename || '').split('/').pop() + ':' + e.lineno);
+  });
+  window.addEventListener('unhandledrejection', function (e) {
+    stats.err++;
+    push('ERR', '未捕获 Promise: ' + ((e.reason && (e.reason.message || e.reason)) || ''));
+  });
+
+  if (typeof origFetch === 'function') {
+    window.fetch = function (input, init) {
+      var url = typeof input === 'string' ? input : (input && input.url) || '';
+      var isAudio = /\.mp3(\?|$)/.test(url);
+      var isData = /\.json(\?|$)/.test(url);
+      var t0 = (window.performance || Date).now();
+      return origFetch.apply(this, arguments).then(function (r) {
+        var dt = (window.performance || Date).now() - t0;
+        if (isAudio) { stats.audio++; stats.audioMs += dt; if (dt < 25) stats.audioCached++; }
+        if (isData) { stats.data++; stats.dataMs += dt; }
+        return r;
+      });
+    };
+  }
+
+  var box = document.createElement('div');
+  box.setAttribute('data-hud', '1');
+  box.style.cssText = [
+    'position:fixed', 'left:0', 'right:0', 'bottom:0', 'z-index:2147483647',
+    'max-height:42vh', 'overflow:auto', 'box-sizing:border-box',
+    'padding:8px 10px 10px', 'background:rgba(16,14,12,.93)', 'color:#f4efe6',
+    'font:11px/1.5 ui-monospace,Menlo,Consolas,monospace',
+    'border-top:1px solid rgba(255,255,255,.18)', 'white-space:pre-wrap',
+    'word-break:break-all', '-webkit-user-select:text', 'user-select:text'
+  ].join(';');
+
+  var head = document.createElement('div');
+  head.style.cssText = 'display:flex;justify-content:space-between;align-items:center;margin-bottom:6px';
+  head.innerHTML = '<b style="font-size:11px;letter-spacing:.06em">调试 · XIAOYE</b>' +
+    '<span data-close style="padding:2px 8px;border:1px solid rgba(255,255,255,.3);border-radius:4px">收起</span>';
+  var body = document.createElement('div');
+  box.appendChild(head); box.appendChild(body);
+
+  function kb(n) { return n >= 1048576 ? (n / 1048576).toFixed(2) + ' MB' : (n / 1024).toFixed(1) + ' KB'; }
+
+  function render() {
+    var res = [];
+    try { res = (performance.getEntriesByType && performance.getEntriesByType('resource')) || []; } catch (e) {}
+    var n = res.length, bytes = 0;
+    for (var i = 0; i < n; i++) bytes += (res[i].encodedBodySize || res[i].transferSize || 0);
+
+    var audioTxt = stats.audio
+      ? '音频请求 ' + stats.audio + ' 次 · 快命中 ' + stats.audioCached + ' · 均 ' + Math.round(stats.audioMs / stats.audio) + 'ms'
+      : '音频请求 0 次（还没点，或预取未触发）';
+    var dataTxt = stats.data
+      ? '数据 JSON ' + stats.data + ' 次 · 均 ' + Math.round(stats.dataMs / stats.data) + 'ms'
+      : '数据 JSON 0 次';
+
+    body.textContent =
+      '资源  ' + n + ' 个 / ' + kb(bytes) + '\n' +
+      audioTxt + '\n' +
+      dataTxt + (stats.err ? '\n报错  ' + stats.err + ' 条' : '') + '\n' +
+      '─── 最近日志 ───\n' +
+      (logs.length ? logs.join('\n') : '（暂无）');
+  }
+
+  head.querySelector('[data-close]').addEventListener('click', function () {
+    box.style.display = 'none';
+    alert('调试条已收起，刷新页面或重新带 ?debug=1 可再次打开');
+  });
+
+  function mount() {
+    if (!document.body || document.querySelector('[data-hud]')) return;
+    document.body.appendChild(box);
+    render();
+    setInterval(render, 800);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount);
+  else mount();
+})();
+</script>
 </body>
 </html>
