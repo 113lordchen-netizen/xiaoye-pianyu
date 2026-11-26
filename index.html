@@ -5002,6 +5002,119 @@ loadExternalDataPack(DATA_ENDPOINTS);
     }
   };
 
+  /* ==================================================================
+     可见即预取（构建时追加）
+       句子进入视口 ±300px，就把该句 mp3 灌进 HTTP 缓存；
+       手指按下时再补一次（覆盖尚未预取到的句子）。
+       点击 playPrebuilt 时同 URL 直接命中缓存 —— 点即响。
+       只填缓存，不持有 Audio 对象，不常驻内存。
+     ================================================================== */
+  var PF_MAX_CONCURRENT = 2;   // 同时最多 2 条在飞，别抢首屏带宽
+  var PF_MAX_TOTAL = 80;       // 单会话上限 80 条（约 1.7 MB）
+  var PF_DELAY = 400;          // 延后启动，让图片和字体先走
+  var pfQueued = Object.create(null);
+  var pfQueue = [];
+  var pfRunning = 0;
+  var pfTotal = 0;
+  var pfStarted = false;
+  var pfObserver = null;
+
+  function pfSaveData() {
+    try {
+      var c = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+      return !!(c && c.saveData);
+    } catch (e) { return false; }
+  }
+
+  function pfUrl(key) { return 'audio/' + accent() + '/' + key + '.mp3'; }
+
+  function pfPump() {
+    while (pfRunning < PF_MAX_CONCURRENT && pfQueue.length) {
+      (function (u) {
+        pfRunning++;
+        window.fetch(u, { cache: 'force-cache' })
+          .then(function (r) { return r && r.ok ? r.arrayBuffer() : null; })
+          .catch(function () { /* 预取失败无所谓，点击时还会再请求 */ })
+          .then(function () { pfRunning--; pfPump(); });
+      })(pfQueue.shift());
+    }
+  }
+
+  function pfQueueKey(key) {
+    if (!key || pfTotal >= PF_MAX_TOTAL || pfSaveData()) return;
+    var url = pfUrl(key);
+    if (pfQueued[url]) return;
+    pfQueued[url] = 1;
+    pfTotal++;
+    pfQueue.push(url);
+    if (pfQueue.length === 1 && pfRunning === 0) window.setTimeout(pfPump, PF_DELAY);
+  }
+
+  function pfKeyOf(el) {
+    if (!el) return null;
+    var node = el.closest ? el.closest('[data-tts]') : null;
+    if (!node) return null;
+    var t = node.getAttribute('data-tts');
+    return t ? index[t] : null;
+  }
+
+  function pfScan() {
+    if (!pfObserver || !index) return;
+    var nodes = document.querySelectorAll('[data-tts]:not([data-pf])');
+    for (var i = 0; i < nodes.length; i++) {
+      nodes[i].setAttribute('data-pf', '1');
+      pfObserver.observe(nodes[i]);
+    }
+  }
+
+  /* 切换口音后换一整套音频，之前的去重记录作废，重新观察 */
+  function pfRebind() {
+    pfQueued = Object.create(null);
+    pfQueue.length = 0;
+    pfTotal = 0;
+    var nodes = document.querySelectorAll('[data-tts][data-pf]');
+    for (var i = 0; i < nodes.length; i++) pfObserver.observe(nodes[i]);
+  }
+
+  function startPrefetch() {
+    if (pfStarted || !index) return;
+    if (!('IntersectionObserver' in window) || pfSaveData()) return;
+    pfStarted = true;
+
+    pfObserver = new IntersectionObserver(function (entries) {
+      for (var i = 0; i < entries.length; i++) {
+        if (entries[i].isIntersecting) pfQueueKey(pfKeyOf(entries[i].target));
+      }
+    }, { rootMargin: '300px 0px' });
+
+    pfScan();
+
+    /* 视图重渲染后补充新节点（300ms 去抖） */
+    if ('MutationObserver' in window) {
+      var timer = null;
+      new MutationObserver(function () {
+        if (timer) return;
+        timer = window.setTimeout(function () { timer = null; pfScan(); }, 300);
+      }).observe(document.body, { childList: true, subtree: true });
+    }
+
+    /* 手指按下就发请求，比 click 早 100~200ms */
+    document.addEventListener('pointerdown', function (ev) {
+      pfQueueKey(pfKeyOf(ev.target));
+    }, true);
+
+    var origSetTTS = window.setTTS;
+    if (typeof origSetTTS === 'function') {
+      window.setTTS = function () {
+        var r = origSetTTS.apply(this, arguments);
+        try { pfRebind(); } catch (e) { /* 忽略 */ }
+        return r;
+      };
+    }
+
+    console.info('[朗读] 预取已开启（视口内自动载入，上限 ' + PF_MAX_TOTAL + ' 条）');
+  }
+
   /* ---- 索引就绪后自动开启音频（在此之前走系统语音） ---- */
   if (typeof window.fetch === 'function' && location.protocol !== 'file:') {
     window.fetch('tts-index.json', { cache: 'force-cache' })
@@ -5012,6 +5125,7 @@ loadExternalDataPack(DATA_ENDPOINTS);
       .then(function (j) {
         index = j;
         console.info('[朗读] 预生成音频就绪，' + Object.keys(j).length + ' 条');
+        try { startPrefetch(); } catch (e) { /* 预取失败不影响朗读 */ }
       })
       .catch(function (err) {
         console.warn('[朗读] tts-index.json 未加载，全部回退系统语音：' +
